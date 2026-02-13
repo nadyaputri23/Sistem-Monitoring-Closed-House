@@ -1,0 +1,171 @@
+/*************************************************
+ *  BLYNK TEMPLATE
+ *************************************************/
+#define BLYNK_TEMPLATE_ID "TMPL6jjBxcTuC"
+#define BLYNK_TEMPLATE_NAME "ESP8266 MONITORING GAS"
+#define BLYNK_AUTH_TOKEN "3qjfoXwYOliY0C8hBqRO4l6czRrnRCGr"
+
+/*************************************************
+ *  LIBRARY
+ *************************************************/
+#include <ESP8266WiFi.h>
+#include <BlynkSimpleEsp8266.h>
+#include <Wire.h>
+#include <LiquidCrystal_PCF8574.h>
+#include <DHT.h>
+#include <Adafruit_ADS1X15.h>
+
+/*************************************************
+ *  WIFI
+ *************************************************/
+char ssid[] = "n";
+char pass[] = "12345679";
+
+/*************************************************
+ *  OBJECT
+ *************************************************/
+BlynkTimer timer;
+LiquidCrystal_PCF8574 lcd(0x27);
+Adafruit_ADS1115 ads;
+
+/*************************************************
+ *  DHT22
+ *************************************************/
+#define DHTPIN D7
+#define DHTTYPE DHT22
+DHT dht(DHTPIN, DHTTYPE);
+
+/*************************************************
+ *  KONSTANTA MQ SENSOR (HASIL KALIBRASI)
+ *************************************************/
+#define RL_VALUE 10.0        // kOhm
+#define RO_MQ4   4.4         // Ro MQ-4 (kalibrasi udara bersih)
+#define RO_MQ137 3.6         // Ro MQ-137 (kalibrasi udara bersih)
+
+/*************************************************
+ *  HITUNG Rs
+ *************************************************/
+float calculateRs(float voltage) {
+  return (RL_VALUE * (5.0 - voltage) / voltage);
+}
+
+/*************************************************
+ *  MQ-4 → CH4 (ppm)
+ *  log(ppm) = (log(Rs/Ro) - b) / m
+ *************************************************/
+float MQ4_getPPM(int16_t adc) {
+  float voltage = adc * 0.1875 / 1000.0;
+  float Rs = calculateRs(voltage);
+  float ratio = Rs / RO_MQ4;
+
+  // Kurva datasheet MQ-4 (log-log)
+  float ppm = (pow(10, ((log10(ratio) - 0.38) / -0.47))) + 16;
+  if (ppm < 0) ppm = 0;
+  return ppm;
+}
+
+/*************************************************
+ *  MQ-137 → NH3 (ppm)
+ *************************************************/
+float MQ137_getPPM(int16_t adc) {
+  float voltage = adc * 0.1875 / 1000.0;
+  float Rs = calculateRs(voltage);
+  float ratio = Rs / RO_MQ137;
+
+  // Kurva datasheet MQ-137
+  float ppm = (pow(10, ((log10(ratio) - 0.42) / -0.53))) + 5,2 ;
+  if (ppm < 0) ppm = 0;
+  return ppm;
+}
+
+/*************************************************
+ *  KIRIM DATA
+ *************************************************/
+void sendData() {
+
+  float suhu = dht.readTemperature();
+  float hum  = dht.readHumidity();
+
+  if (isnan(suhu) || isnan(hum)) {
+    Serial.println("ERROR DHT");
+    return;
+  }
+
+  int16_t adcMQ4   = ads.readADC_SingleEnded(0);
+  int16_t adcMQ137 = ads.readADC_SingleEnded(1);
+
+  float ppmCH4 = MQ4_getPPM(adcMQ4);
+  float ppmNH3 = MQ137_getPPM(adcMQ137);
+
+  // ===== SERIAL =====
+  Serial.println("===== REAL TIME DATA =====");
+  Serial.print("Suhu : "); Serial.print(suhu); Serial.println(" C");
+  Serial.print("Hum  : "); Serial.print(hum); Serial.println(" %");
+  Serial.print("CH4  : "); Serial.print(ppmCH4); Serial.println(" ppm");
+  Serial.print("NH3  : "); Serial.print(ppmNH3); Serial.println(" ppm");
+  Serial.println("==========================");
+
+  // ===== BLYNK =====
+  Blynk.virtualWrite(V0, suhu);
+  Blynk.virtualWrite(V1, hum);
+  Blynk.virtualWrite(V2, ppmCH4);
+  Blynk.virtualWrite(V3, ppmNH3);
+
+  // ===== LCD =====
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("T:");
+  lcd.print(suhu, 1);
+  lcd.print(" H:");
+  lcd.print(hum, 0);
+
+  lcd.setCursor(0, 1);
+  lcd.print("C4:");
+  lcd.print(ppmCH4, 1);
+  lcd.print(" N3:");
+  lcd.print(ppmNH3, 1);
+}
+
+/*************************************************
+ *  SETUP
+ *************************************************/
+void setup() {
+  Serial.begin(115200);
+
+  Wire.begin(D2, D1);
+
+  lcd.begin(16, 2);
+  lcd.setBacklight(255);
+  lcd.print("ESP8266 MONITORING");
+  lcd.setCursor(0, 1);
+  lcd.print("Gas System");
+  delay(1500);
+  lcd.clear();
+
+  dht.begin();
+  ads.begin();
+
+  WiFi.begin(ssid, pass);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println("\nWiFi Connected");
+  Serial.println(WiFi.localIP());
+
+  Blynk.config(BLYNK_AUTH_TOKEN);
+  Blynk.connect();
+
+  timer.setInterval(2000L, sendData);
+
+  Serial.println("SYSTEM READY");
+}
+
+/*************************************************
+ *  LOOP
+ *************************************************/
+void loop() {
+  Blynk.run();
+  timer.run();
+}
